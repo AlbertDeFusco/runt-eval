@@ -1,4 +1,3 @@
-import { createRuntimeConfig } from "@runt/lib";
 import {
   createStorePromise,
   makeSchema,
@@ -244,33 +243,16 @@ class NotebookAutomation {
   private async connectToLiveStore(): Promise<void> {
     try {
       // Set the notebook ID in environment for the runtime config
-      const originalNotebookId = Deno.env.get("NOTEBOOK_ID");
-      Deno.env.set("NOTEBOOK_ID", this.notebookId);
 
-      const config = createRuntimeConfig(Deno.args, {
-        runtimeType: "automation-client",
-        capabilities: {
-          canExecuteCode: false, // We coordinate execution, don't execute directly
-          canExecuteSql: false,
-          canExecuteAi: false,
-        },
-      });
-
-      // Restore original NOTEBOOK_ID
-      if (originalNotebookId) {
-        Deno.env.set("NOTEBOOK_ID", originalNotebookId);
-      } else {
-        Deno.env.delete("NOTEBOOK_ID");
-      }
+      const syncUrl = Deno.env.get("LIVESTORE_SYNC_URL") || "wss://app.runt.run/livestore";
 
       console.log("📡 Connecting to LiveStore...");
-      console.log(`🔗 Sync URL: ${config.syncUrl}`);
-      console.log(`📓 Notebook: ${config.notebookId}`);
+      console.log(`🔗 Sync URL: ${syncUrl}`);
+      console.log(`📓 Notebook: ${this.notebookId}`);
 
       // Create adapter with sync backend if auth token is available
       // Use RUNT_API_KEY with AUTH_TOKEN fallback (new auth priority)
       const authToken = Deno.env.get("RUNT_API_KEY") || Deno.env.get("AUTH_TOKEN");
-      const syncUrl = config.syncUrl || "wss://app.runt.run/livestore";
 
       if (!authToken) {
         throw new Error(

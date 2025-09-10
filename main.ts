@@ -7,8 +7,10 @@
  * in the same process, coordinating execution through LiveStore events.
  */
 
-import { PyodideRuntimeAgent } from "@runt/pyodide-runtime-agent";
+import { PyodideRuntimeAgent, discoverUserIdentity } from "@runt/pyodide-runtime-agent";
 import { NotebookAutomation } from "./notebook-automation.ts";
+import { makeAdapter } from "@livestore/adapter-node";
+import { makeCfSync } from "@livestore/sync-cf";
 
 // Global error handlers to prevent crashes from worker issues
 globalThis.addEventListener("unhandledrejection", (event) => {
@@ -60,7 +62,7 @@ globalThis.addEventListener("beforeunload", () => {
 });
 
 interface CombinedConfig {
-  notebookId?: string;
+  notebookTitle?: string;
   documentPath: string;
   parametersPath?: string;
   executionTimeout?: number;
@@ -71,6 +73,64 @@ interface CombinedConfig {
   outputDir?: string;
   indexMountedFiles?: boolean;
   aiMaxIterations?: number;
+  tags?: string[];
+}
+
+interface Notebook {
+  id: string;
+  url: URL;
+}
+
+/**
+ * Create a notebook via API call to LiveStore
+ */
+async function createNotebook(
+  title: string,
+  tags?: string[]
+): Promise<Notebook> {
+  const syncUrl = Deno.env.get("LIVESTORE_SYNC_URL") || "wss://app.runt.run/livestore";
+  const apiKey = Deno.env.get("RUNT_API_KEY");
+  
+  if (!apiKey) {
+    throw new Error("RUNT_API_KEY environment variable is required for notebook creation");
+  }
+
+  const baseUrl = syncUrl.replace("wss://", "https://").replace("ws://", "http://");
+  const url = new URL(baseUrl);
+  const apiUrl = `${url.protocol}//${url.host}/api/notebooks`;
+
+  const requestBody: { title: string; tags?: string[] } = { title };
+  if (tags && tags.length > 0) {
+    requestBody.tags = tags;
+  }
+
+  try {
+    const response = await fetch(apiUrl, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "Authorization": `Bearer ${apiKey}`,
+      },
+      body: JSON.stringify(requestBody),
+    });
+
+    if (!response.ok) {
+      const errorText = await response.text();
+      throw new Error(`Failed to create notebook: ${response.status} ${response.statusText} - ${errorText}`);
+    }
+
+    const result = await response.json();
+    
+    if (!result.id) {
+      throw new Error("Invalid response from notebook creation API: missing notebook ID");
+    }
+
+    const notebookUrl = new URL(`${url.protocol}//${url.host}/nb/${result.id}`);
+    return { id: result.id, url: notebookUrl };
+  } catch (error) {
+    console.error("❌ Failed to create notebook via API:", error);
+    throw error;
+  }
 }
 
 /**
@@ -81,29 +141,20 @@ async function runAutomationWithRuntime(
 ): Promise<{ success: boolean; summary?: object; error?: unknown }> {
   const timestamp = Date.now().toString(36);
   const random = Math.random().toString(36).substring(2, 8);
-  const notebookId = config.notebookId || `automation-${timestamp}-${random}`;
+  const notebookTitle = config.notebookTitle || `automation-${timestamp}-${random}`;
 
-  // Determine the appropriate URL based on environment
-  const getLiveUrl = (notebookId: string): string => {
-    const syncUrl = Deno.env.get("LIVESTORE_SYNC_URL");
-    const devMode = Deno.env.get("DEV_MODE");
-    
-    // Check if we're running locally
-    if (devMode === "true" || (syncUrl && syncUrl.includes("localhost"))) {
-      return `http://localhost:5173/?notebook=${notebookId}`;
-    }
-    
-    // Default to production URL
-    return `https://app.runt.run/?notebook=${notebookId}`;
-  };
+  // Create notebook via API call
+  console.log("📝 Creating notebook via API...");
+  const notebook = await createNotebook(notebookTitle, config.tags);
+  console.log(`✅ Notebook '${notebookTitle}' created with ID: ${notebook.id}`);
 
   console.log("🚀 Starting combined automation + runtime");
-  console.log(`📔 Notebook ID: ${notebookId}`);
-  console.log(`🌐 Live URL: ${getLiveUrl(notebookId)}`);
+  console.log(`📔 Notebook ID: ${notebook.id}`);
+  console.log(`🌐 Live URL: ${notebook.url}`);
 
   // Set notebook ID in environment for both components
   const originalNotebookId = Deno.env.get("NOTEBOOK_ID");
-  Deno.env.set("NOTEBOOK_ID", notebookId);
+  Deno.env.set("NOTEBOOK_ID", notebook.id);
 
   let runtimeAgent: PyodideRuntimeAgent | undefined;
   let automation: NotebookAutomation | undefined;
@@ -116,7 +167,7 @@ async function runAutomationWithRuntime(
 
     // Start automation client immediately
     automation = new NotebookAutomation({
-      notebookId,
+      notebookId: notebook.id,
       stopOnError: config.stopOnError ?? true,
       executionTimeout: config.executionTimeout ?? 60000,
       runtimeTimeout: config.runtimeTimeout ?? 30000,
@@ -170,13 +221,13 @@ async function runAutomationWithRuntime(
         const authToken = Deno.env.get("RUNT_API_KEY") || Deno.env.get("AUTH_TOKEN") || "";
         const args = [
           "--notebook",
-          notebookId,
+          notebook.id,
           "--auth-token",
           authToken,
         ];
 
         // Add sync URL if provided
-        const syncUrl = Deno.env.get("LIVESTORE_SYNC_URL");
+        const syncUrl = Deno.env.get("LIVESTORE_SYNC_URL") || "wss://app.runt.run/livestore";
         if (syncUrl) {
           args.push("--sync-url", syncUrl);
         }
@@ -206,7 +257,20 @@ async function runAutomationWithRuntime(
           args.push("--ai-max-iterations", config.aiMaxIterations.toString());
         }
 
-        runtimeAgent = new PyodideRuntimeAgent(args);
+        const adapter = makeAdapter({
+          storage: { type: "in-memory" },
+          sync: {
+            backend: makeCfSync({ url: syncUrl }),
+            onSyncError: "shutdown",
+          },
+        });
+
+        const { userId, userInfo } = await discoverUserIdentity({
+          authToken,
+          syncUrl,
+        });
+
+        runtimeAgent = new PyodideRuntimeAgent(args, {}, {adapter, userId});
 
         // Wrap in Promise with aggressive error handling for CI
         await new Promise<void>((resolve, reject) => {
@@ -244,9 +308,9 @@ async function runAutomationWithRuntime(
           // Add extra worker error protection for CI
           setTimeout(() => {
             try {
-              if (runtimeAgent && (runtimeAgent as any).worker) {
-                const worker = (runtimeAgent as any).worker;
-                worker.addEventListener("error", (event: any) => {
+              if (runtimeAgent && (runtimeAgent as unknown as { worker?: Worker }).worker) {
+                const worker = (runtimeAgent as unknown as { worker: Worker }).worker;
+                worker.addEventListener("error", (event: ErrorEvent) => {
                   cleanup();
                   reject(
                     new Error(
@@ -437,12 +501,14 @@ async function main() {
     console.log("  deno run main.ts example.yml --mount ./data --mount-readonly");
     console.log("  deno run main.ts example.yml --mount ./scripts --output-dir ./outputs");
     console.log("  deno run main.ts example.yml --mount ./data --index-mounted-files");
+    console.log("  deno run main.ts example.yml --tag automation --tag ci");
     console.log("");
     console.log("Options:");
     console.log("  --mount <path>     - Mount a host directory (can be used multiple times)");
     console.log("  --mount-readonly   - Mount directories as read-only");
     console.log("  --output-dir <path> - Specify output directory for results");
     console.log("  --index-mounted-files - Index mounted files for AI search");
+    console.log("  --tag <tag>        - Add a tag to the notebook (can be used multiple times)");
     console.log("  --ai-max-iterations <num> - Maximum iterations for AI agent tool calling loops (default: 10)");
     console.log("  --cell-execution-timeout <sec> - Cell execution timeout in seconds (default: 60)");
     console.log("  --runtime-timeout <sec> - Runtime session availability timeout in seconds (default: 30)");
@@ -459,17 +525,22 @@ console.log("  LIVESTORE_SYNC_URL - Optional sync URL");
   
   // Parse all arguments to determine parameters path and mount options
   const mountPaths: string[] = [];
+  const tags: string[] = [];
   let mountReadonly = false;
   let outputDir: string | undefined;
   let parametersPath: string | undefined;
   let indexMountedFiles = false;
   let aiMaxIterations: number | undefined;
-  let cellExecutionTimeout = 60000; // Default 60 seconds in milliseconds
-  let runtimeTimeout = 30000; // Default 30 seconds in milliseconds
+  let cellExecutionTimeout = 300000; // Default 300 seconds in milliseconds
+  let runtimeTimeout = 300000; // Default 300 seconds in milliseconds
+  let notebookTitle: string | undefined;
 
   for (let i = 1; i < args.length; i++) {
     const arg = args[i];
-    if (arg === "--mount" && i + 1 < args.length) {
+    if (arg === "--notebook-title" && i + 1 < args.length) {
+      notebookTitle = args[i + 1];
+      i++; // Skip next argument
+    } else if (arg === "--mount" && i + 1 < args.length) {
       mountPaths.push(args[i + 1]);
       i++; // Skip next argument
     } else if (arg === "--mount-readonly") {
@@ -479,6 +550,9 @@ console.log("  LIVESTORE_SYNC_URL - Optional sync URL");
       i++; // Skip next argument
     } else if (arg === "--index-mounted-files") {
       indexMountedFiles = true;
+    } else if (arg === "--tag" && i + 1 < args.length) {
+      tags.push(args[i + 1]);
+      i++; // Skip next argument
     } else if (arg === "--ai-max-iterations" && i + 1 < args.length) {
       const iterations = parseInt(args[i + 1], 10);
       if (!isNaN(iterations) && iterations > 0) {
@@ -527,17 +601,18 @@ console.log("  LIVESTORE_SYNC_URL - Optional sync URL");
 
   try {
     const result = await runAutomationWithRuntime({
-      documentPath,
-      parametersPath,
-      notebookId: Deno.env.get("NOTEBOOK_ID"),
+      notebookTitle: notebookTitle,
+      documentPath: documentPath,
+      parametersPath: parametersPath,
       executionTimeout: cellExecutionTimeout,
-      runtimeTimeout,
+      runtimeTimeout: runtimeTimeout,
       stopOnError: true,
       mountPaths: mountPaths.length > 0 ? mountPaths : undefined,
-      mountReadonly,
-      outputDir,
-      indexMountedFiles,
-      aiMaxIterations,
+      mountReadonly: mountReadonly,
+      outputDir: outputDir,
+      indexMountedFiles: indexMountedFiles,
+      aiMaxIterations: aiMaxIterations,
+      tags: tags.length > 0 ? tags : undefined,
     });
 
     if (result.success) {
