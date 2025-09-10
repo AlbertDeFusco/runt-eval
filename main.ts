@@ -265,7 +265,7 @@ async function runAutomationWithRuntime(
           },
         });
 
-        const { userId, userInfo } = await discoverUserIdentity({
+        const { userId, _userInfo } = await discoverUserIdentity({
           authToken,
           syncUrl,
         });
@@ -274,9 +274,10 @@ async function runAutomationWithRuntime(
 
         // Wrap in Promise with aggressive error handling for CI
         await new Promise<void>((resolve, reject) => {
+          const startupTimeout = config.runtimeTimeout || 30000; // Use configured runtime timeout
           const timeout = setTimeout(() => {
-            reject(new Error("Runtime agent startup timeout after 30s"));
-          }, 30000);
+            reject(new Error(`Runtime agent startup timeout after ${startupTimeout / 1000}s`));
+          }, startupTimeout);
 
           // Extra protection for CI environments
           const cleanup = () => {
@@ -531,8 +532,8 @@ console.log("  LIVESTORE_SYNC_URL - Optional sync URL");
   let parametersPath: string | undefined;
   let indexMountedFiles = false;
   let aiMaxIterations: number | undefined;
-  let cellExecutionTimeout = 300000; // Default 300 seconds in milliseconds
-  let runtimeTimeout = 300000; // Default 300 seconds in milliseconds
+  let cellExecutionTimeout = 60000; // Default 60 seconds in milliseconds
+  let runtimeTimeout = 30000; // Default 30 seconds in milliseconds
   let notebookTitle: string | undefined;
 
   for (let i = 1; i < args.length; i++) {
@@ -598,6 +599,7 @@ console.log("  LIVESTORE_SYNC_URL - Optional sync URL");
 
   console.log(`⏱️  Cell execution timeout: ${cellExecutionTimeout / 1000} seconds`);
   console.log(`⏱️  Runtime timeout: ${runtimeTimeout / 1000} seconds`);
+  console.log(`🔧 Timeout configuration will be passed to runtime agent`);
 
   try {
     const result = await runAutomationWithRuntime({

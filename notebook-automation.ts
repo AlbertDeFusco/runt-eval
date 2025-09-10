@@ -94,6 +94,8 @@ class NotebookAutomation {
     // Generate unique notebook ID for this automation run
     this.notebookId = config.notebookId || this.generateNotebookId();
     console.log(`📔 Using notebook ID: ${this.notebookId}`);
+    console.log(`⏱️  Automation execution timeout: ${(this.config.executionTimeout || 60000) / 1000} seconds`);
+    console.log(`⏱️  Automation runtime timeout: ${(this.config.runtimeTimeout || 30000) / 1000} seconds`);
   }
 
   getNotebookId(): string {
