@@ -74,6 +74,7 @@ interface CombinedConfig {
   indexMountedFiles?: boolean;
   aiMaxIterations?: number;
   tags?: string[];
+  notebookId?: string;
 }
 
 interface Notebook {
@@ -141,11 +142,25 @@ async function runAutomationWithRuntime(
 ): Promise<{ success: boolean; summary?: object; error?: unknown }> {
   const timestamp = Date.now().toString(36);
   const random = Math.random().toString(36).substring(2, 8);
-  const notebookTitle = config.notebookTitle || `automation-${timestamp}-${random}`;
+
+  if (config.notebookId && config.notebookTitle) {
+    throw new Error("notebookId and notebookTitle cannot be set together");
+  }
+
+  let notebookTitle: string;
 
   // Create notebook via API call
+  let notebook: Notebook;
+  if (!config.notebookId) {
   console.log("📝 Creating notebook via API...");
-  const notebook = await createNotebook(notebookTitle, config.tags);
+    notebookTitle = config.notebookTitle || `automation-${timestamp}-${random}`;
+    notebook = await createNotebook(notebookTitle, config.tags);
+    console.log(`✅ Notebook '${notebookTitle}' created with ID: ${notebook.id}`);
+  } else {
+    console.log("📝 Using existing notebook ID...");
+    notebookTitle = `unknown`
+    notebook = { id: config.notebookId, url: new URL(`https://app.runt.run/nb/${config.notebookId}`) };
+  }
   console.log(`✅ Notebook '${notebookTitle}' created with ID: ${notebook.id}`);
 
   console.log("🚀 Starting combined automation + runtime");
@@ -535,11 +550,15 @@ console.log("  LIVESTORE_SYNC_URL - Optional sync URL");
   let cellExecutionTimeout = 60000; // Default 60 seconds in milliseconds
   let runtimeTimeout = 30000; // Default 30 seconds in milliseconds
   let notebookTitle: string | undefined;
+  let notebookId: string | undefined;
 
   for (let i = 1; i < args.length; i++) {
     const arg = args[i];
     if (arg === "--notebook-title" && i + 1 < args.length) {
       notebookTitle = args[i + 1];
+      i++; // Skip next argument
+    } else if (arg === "--notebook-id" && i + 1 < args.length) {
+      notebookId = args[i + 1];
       i++; // Skip next argument
     } else if (arg === "--mount" && i + 1 < args.length) {
       mountPaths.push(args[i + 1]);
@@ -604,6 +623,7 @@ console.log("  LIVESTORE_SYNC_URL - Optional sync URL");
   try {
     const result = await runAutomationWithRuntime({
       notebookTitle: notebookTitle,
+      notebookId: notebookId,
       documentPath: documentPath,
       parametersPath: parametersPath,
       executionTimeout: cellExecutionTimeout,
