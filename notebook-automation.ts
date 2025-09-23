@@ -1,26 +1,13 @@
-import {
-  createStorePromise,
-  makeSchema,
-  queryDb,
-  State,
-  Store as LiveStore,
-} from "@livestore/livestore";
-import { makeAdapter } from "@livestore/adapter-node";
-import { makeCfSync } from "@livestore/sync-cf";
+import { queryDb } from "@livestore/livestore";
 import { parse as parseYaml } from "@std/yaml";
-import type { CellType, ExecutionQueueData } from "@runt/schema";
+import type { CellType, ExecutionQueueData } from "@runtimed/schema";
 import {
   events,
   fractionalIndexBetween,
   initialFractionalIndex,
-  materializers,
   tables,
-} from "@runt/schema";
-
-// Create the store schema manually for 0.7.1+
-const state = State.SQLite.makeState({ tables, materializers });
-const schema = makeSchema({ events, state });
-export type Store = LiveStore<typeof schema>;
+} from "@runtimed/schema";
+import { createAutomationStore, type Store } from "./livestore-helper.ts";
 
 /**
  * Determine the appropriate notebook URL based on environment
@@ -117,6 +104,7 @@ class NotebookAutomation {
   async executeDocument(
     document: NotebookDocument,
     parameters?: Record<string, unknown>,
+    store?: Store
   ): Promise<{
     success: boolean;
     results: ExecutionResult[];
@@ -158,10 +146,10 @@ class NotebookAutomation {
     }
 
     // Connect to LiveStore as a client
-    await this.connectToLiveStore();
+    // await this.connectToLiveStore();
 
     // Prefill complete notebook structure immediately
-    await this.prefillNotebookStructure(document);
+    await this.prefillNotebookStructure(document, store!);
 
     console.log(
       "⚡ Structure pre-filled - executing cells sequentially with error handling",
@@ -194,7 +182,7 @@ class NotebookAutomation {
         };
       } else {
         // Execute code, ai, sql cells
-        result = await this.executeCell(cell);
+        result = await this.executeCell(cell, store);
       }
 
       this.executionResults.push(result);
@@ -244,45 +232,8 @@ class NotebookAutomation {
    */
   private async connectToLiveStore(): Promise<void> {
     try {
-      // Set the notebook ID in environment for the runtime config
-
-      const syncUrl = Deno.env.get("LIVESTORE_SYNC_URL") || "wss://app.runt.run/livestore";
-
-      console.log("📡 Connecting to LiveStore...");
-      console.log(`🔗 Sync URL: ${syncUrl}`);
-      console.log(`📓 Notebook: ${this.notebookId}`);
-
-      // Create adapter with sync backend if auth token is available
-      // Use RUNT_API_KEY with AUTH_TOKEN fallback (new auth priority)
-      const authToken = Deno.env.get("RUNT_API_KEY") || Deno.env.get("AUTH_TOKEN");
-
-      if (!authToken) {
-        throw new Error(
-          "RUNT_API_KEY or AUTH_TOKEN is required for LiveStore sync in automation mode",
-        );
-      }
-
-      const adapter = makeAdapter({
-        storage: { type: "in-memory" }, // Use in-memory for automation client
-        sync: {
-          backend: makeCfSync({ url: syncUrl }),
-          onSyncError: "shutdown",
-        },
-      });
-
-      // Create the store
-      this.store = await createStorePromise({
-        schema,
-        adapter,
-        storeId: this.notebookId,
-        syncPayload: {
-          authToken,
-          runtime: true,
-          clientId: this.clientId,
-        },
-      });
-
-      console.log("✅ Connected to LiveStore");
+      // Create the store using the helper function
+      this.store = await createAutomationStore(this.notebookId);
 
       // Announce presence for automation client
       console.log("📍 Announcing automation client presence...");
@@ -310,21 +261,21 @@ class NotebookAutomation {
    * Prefill complete notebook structure immediately
    */
   private async prefillNotebookStructure(
-    document: NotebookDocument,
+    document: NotebookDocument, store: Store
   ): Promise<void> {
     try {
       console.log("🏗️  Prefilling notebook structure...");
 
-      if (!this.store) {
-        throw new Error("Store not connected");
-      }
+      // if (!store) {
+      //   throw new Error("Store not connected");
+      // }
 
       // Initialize the notebook
-      this.store.commit(events.notebookInitialized({
-        id: this.notebookId,
-        title: `Automation Run ${new Date().toISOString()}`,
-        ownerId: "automation",
-      }));
+      // store.commit(events.notebookInitialized({
+      //   id: this.notebookId,
+      //   title: `Automation Run ${new Date().toISOString()}`,
+      //   ownerId: "automation",
+      // }));
 
       // Add all cells to the notebook with fractional indexing
       let previousIndex: string | null = null;
@@ -334,7 +285,7 @@ class NotebookAutomation {
           ? initialFractionalIndex()
           : fractionalIndexBetween(previousIndex, null);
 
-        this.store.commit(events.cellCreated2({
+        store.commit(events.cellCreated2({
           id: cell.id,
           cellType: (cell.celltype || "code") as CellType,
           fractionalIndex,
@@ -342,7 +293,7 @@ class NotebookAutomation {
         }));
 
         // Set the cell source
-        this.store.commit(events.cellSourceChanged({
+        store.commit(events.cellSourceChanged({
           id: cell.id,
           source: cell.source,
           modifiedBy: this.clientId,
@@ -371,19 +322,16 @@ class NotebookAutomation {
    */
   private async executeCell(
     cell: { id: string; source: string },
+    store: Store,
   ): Promise<ExecutionResult> {
     const startTime = Date.now();
     const cellId = cell.id;
 
     try {
-      if (!this.store) {
-        throw new Error("Store not connected");
-      }
-
       console.log(`   📤 Submitting execution request for ${cellId}`);
 
       // Quick sanity check
-      const cellRecord = this.store.query(
+      const cellRecord = store.query(
         tables.cells.select().where({ id: cellId }),
       )[0];
       if (!cellRecord) {
@@ -391,11 +339,11 @@ class NotebookAutomation {
       }
 
       // Wait for runtime sessions to be available
-      await this.ensureRuntimeAvailable(cellId);
+      await this.ensureRuntimeAvailable(cellId, store);
 
       // Submit execution request
       const queueId = `${cellId}-${Date.now()}`;
-      this.store.commit(events.executionRequested({
+      store.commit(events.executionRequested({
         queueId,
         cellId,
         executionCount: this.executionResults.length + 1,
@@ -403,7 +351,7 @@ class NotebookAutomation {
       }));
 
       // Wait for execution to complete
-      await this.waitForExecution(queueId, cellId);
+      await this.waitForExecution(queueId, cellId, store);
 
       return {
         success: true,
@@ -435,13 +383,10 @@ class NotebookAutomation {
   private waitForExecution(
     queueId: string,
     cellId: string,
+    store: Store
   ): Promise<void> {
     const timeout = this.config.executionTimeout || 60000;
     return new Promise((resolve, reject) => {
-      if (!this.store) {
-        reject(new Error("Store not connected"));
-        return;
-      }
 
       let isResolved = false;
       const cleanup = () => {
@@ -496,13 +441,13 @@ class NotebookAutomation {
       );
 
       // Subscribe to completion
-      const completedSub = this.store.subscribe(
+      const completedSub = store.subscribe(
         completedQuery$,
         {
           onUpdate: (entries: readonly ExecutionQueueData[]) => {
             if (entries.length > 0 && !isResolved) {
               // Check for error outputs in automation mode
-              const errorOutputs = this.store!.query(
+              const errorOutputs = store!.query(
                 tables.outputs.select().where({
                   cellId,
                   outputType: "error",
@@ -510,7 +455,7 @@ class NotebookAutomation {
               );
 
               // Also check for terminal outputs that might contain errors
-              const terminalOutputs = this.store!.query(
+              const terminalOutputs = store!.query(
                 tables.outputs.select().where({
                   cellId,
                   outputType: "terminal",
@@ -544,7 +489,7 @@ class NotebookAutomation {
       );
 
       // Subscribe to failures
-      const failedSub = this.store.subscribe(
+      const failedSub = store.subscribe(
         failedQuery$,
         {
           onUpdate: (entries: readonly ExecutionQueueData[]) => {
@@ -627,14 +572,15 @@ class NotebookAutomation {
   /**
    * Ensure runtime sessions are available before execution
    */
-  private async ensureRuntimeAvailable(_cellId: string): Promise<void> {
+  private async ensureRuntimeAvailable(_cellId: string, store: Store): Promise<void> {
     const maxWait = this.config.runtimeTimeout || 30000; // Default 30 seconds
     const startTime = Date.now();
 
     while (Date.now() - startTime < maxWait) {
-      const runtimeSessions = this.store!.query(
+      const runtimeSessions = store.query(
         tables.runtimeSessions.select(),
       );
+      console.log(`runtimeSessions: ${runtimeSessions.length}`);
       const readySessions = runtimeSessions.filter((s: { status: string }) =>
         s.status === "ready"
       );
@@ -659,7 +605,7 @@ class NotebookAutomation {
   /**
    * Cleanup resources
    */
-  async cleanup(): Promise<void> {
+  async cleanup(store: Store): Promise<void> {
     console.log("🧹 Cleaning up automation resources...");
 
     // Clean up any remaining subscriptions with async workaround
@@ -686,9 +632,9 @@ class NotebookAutomation {
       });
     }
 
-    if (this.store) {
+    if (store) {
       console.log("   🔌 Closing LiveStore connection");
-      await this.store.shutdown();
+      await store.shutdown();
     }
   }
 

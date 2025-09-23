@@ -7,10 +7,10 @@
  * in the same process, coordinating execution through LiveStore events.
  */
 
-import { PyodideRuntimeAgent, discoverUserIdentity } from "@runt/pyodide-runtime-agent";
+import { PyodideRuntimeAgent } from "@runt/pyodide-runtime-agent";
 import { NotebookAutomation } from "./notebook-automation.ts";
-import { makeAdapter } from "@livestore/adapter-node";
-import { makeCfSync } from "@livestore/sync-cf";
+import { createRuntimeStore } from "./livestore-helper.ts";
+import { tables } from "@runtimed/schema";
 
 // Global error handlers to prevent crashes from worker issues
 globalThis.addEventListener("unhandledrejection", (event) => {
@@ -272,20 +272,15 @@ async function runAutomationWithRuntime(
           args.push("--ai-max-iterations", config.aiMaxIterations.toString());
         }
 
-        const adapter = makeAdapter({
-          storage: { type: "in-memory" },
-          sync: {
-            backend: makeCfSync({ url: syncUrl }),
-            onSyncError: "shutdown",
-          },
-        });
+        // Generate a unique userId for the runtime agent
+        const userId = `runtime-${Date.now()}-${Math.random().toString(36).substring(2, 8)}`;
 
-        const { userId, _userInfo } = await discoverUserIdentity({
-          authToken,
-          syncUrl,
-        });
+        // Create the store using the helper function
+        const { store, adapter } = await createRuntimeStore(notebook.id);
 
-        runtimeAgent = new PyodideRuntimeAgent(args, {}, {adapter, userId});
+        runtimeAgent = new PyodideRuntimeAgent(args, {}, {adapter: adapter, userId: userId, store: store});
+        const sessions = store.query(tables.runtimeSessions.select());
+        console.log(`runtimeAgent sessions: ${sessions.length}`);
 
         // Wrap in Promise with aggressive error handling for CI
         await new Promise<void>((resolve, reject) => {
@@ -403,6 +398,9 @@ async function runAutomationWithRuntime(
       console.warn("⚠️  No runtime agent - skipping Python execution");
     }
 
+    const sessions = runtimeAgent!.store.query(tables.runtimeSessions.select());
+    console.log(`runtimeAgent sessions: ${sessions.length}`);
+
     // Load document
     const document = await NotebookAutomation.loadDocument(config.documentPath);
 
@@ -424,7 +422,7 @@ async function runAutomationWithRuntime(
     // Execute the document (with or without runtime)
     if (runtimeAgent) {
       console.log("🔄 Executing document...");
-      const _results = await automation.executeDocument(document, parameters);
+      const _results = await automation.executeDocument(document, parameters, runtimeAgent.store);
     } else {
       console.warn(
         "⚠️  SIMULATION MODE: Document structure created but no Python execution",
