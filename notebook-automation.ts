@@ -1,10 +1,9 @@
 import { queryDb } from "@livestore/livestore";
 import { parse as parseYaml } from "@std/yaml";
-import type { CellType, ExecutionQueueData } from "@runtimed/schema";
+import type { CellType, ExecutionQueueData, CellReference } from "@runtimed/schema";
 import {
   events,
-  fractionalIndexBetween,
-  initialFractionalIndex,
+  createCellBetweenAndCommit,
   tables,
 } from "@runtimed/schema";
 import { createAutomationStore, type Store } from "./livestore-helper.ts";
@@ -182,7 +181,7 @@ class NotebookAutomation {
         };
       } else {
         // Execute code, ai, sql cells
-        result = await this.executeCell(cell, store);
+        result = await this.executeCell(cell, store!);
       }
 
       this.executionResults.push(result);
@@ -266,40 +265,40 @@ class NotebookAutomation {
     try {
       console.log("🏗️  Prefilling notebook structure...");
 
-      // if (!store) {
-      //   throw new Error("Store not connected");
-      // }
-
-      // Initialize the notebook
-      // store.commit(events.notebookInitialized({
-      //   id: this.notebookId,
-      //   title: `Automation Run ${new Date().toISOString()}`,
-      //   ownerId: "automation",
-      // }));
-
       // Add all cells to the notebook with fractional indexing
-      let previousIndex: string | null = null;
+      let previousIndex: CellReference | null = null;
+      let allCells: CellReference[] = store.query(tables.cells.select()) as CellReference[];
       for (const cell of document.cells) {
-        // Calculate fractional index for proper ordering
-        const fractionalIndex: string = previousIndex === null
-          ? initialFractionalIndex()
-          : fractionalIndexBetween(previousIndex, null);
+        const newcell: string = createCellBetweenAndCommit(
+          store,
+          {
+            id: cell.id,
+            cellType: (cell.celltype || "code") as CellType,
+            createdBy: this.clientId
+          },
+          previousIndex,
+          null,
+          allCells,
+        );
 
-        store.commit(events.cellCreated2({
+        const newcellRef: CellReference = {
           id: cell.id,
+          fractionalIndex: newcell,
           cellType: (cell.celltype || "code") as CellType,
-          fractionalIndex,
-          createdBy: this.clientId,
-        }));
+        };
+        console.log(`newcellRef: id=${newcellRef.id} fractionalIndex=${newcellRef.fractionalIndex} cellType=${newcellRef.cellType}`);
 
         // Set the cell source
         store.commit(events.cellSourceChanged({
-          id: cell.id,
+          id: newcell,
           source: cell.source,
           modifiedBy: this.clientId,
         }));
 
-        previousIndex = fractionalIndex;
+        previousIndex = newcellRef;
+
+        allCells = store.query(tables.cells.select()) as CellReference[];
+        console.log(`allCells: ${allCells.length}`);
       }
 
       console.log(
