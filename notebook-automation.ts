@@ -97,6 +97,19 @@ class NotebookAutomation {
     return `automation-${timestamp}-${random}`;
   }
 
+  private getAllcells(store: Store): CellReference[] {
+    const cells = store.query(tables.cells.select());
+    const cellsArray: CellReference[] = [];
+    for (const cell of cells) {
+      cellsArray.push({
+        id: cell.id,
+        fractionalIndex: cell.fractionalIndex,
+        cellType: cell.cellType,
+      });
+    }
+    return cellsArray;
+  }
+
   /**
    * Execute a document by coordinating with LiveStore and runtime agents
    */
@@ -266,8 +279,8 @@ class NotebookAutomation {
       console.log("🏗️  Prefilling notebook structure...");
 
       // Add all cells to the notebook with fractional indexing
-      let previousIndex: CellReference | null = null;
-      let allCells: CellReference[] = store.query(tables.cells.select()) as CellReference[];
+      // let previousIndex: CellReference | null = null;
+      let allCells: CellReference[] = this.getAllcells(store);
       for (const cell of document.cells) {
         const newcell: string = createCellBetweenAndCommit(
           store,
@@ -276,7 +289,7 @@ class NotebookAutomation {
             cellType: (cell.celltype || "code") as CellType,
             createdBy: this.clientId
           },
-          previousIndex,
+          null,
           null,
           allCells,
         );
@@ -290,15 +303,15 @@ class NotebookAutomation {
 
         // Set the cell source
         store.commit(events.cellSourceChanged({
-          id: newcell,
+          id: cell.id,
           source: cell.source,
           modifiedBy: this.clientId,
         }));
 
-        previousIndex = newcellRef;
+        // previousIndex = newcellRef;
 
-        allCells = store.query(tables.cells.select()) as CellReference[];
-        console.log(`allCells: ${allCells.length}`);
+        allCells = this.getAllcells(store);
+        console.log(`all cells: ${JSON.stringify(allCells)}`)
       }
 
       console.log(
