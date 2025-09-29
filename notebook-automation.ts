@@ -3,10 +3,11 @@ import { parse as parseYaml } from "@std/yaml";
 import type { CellType, ExecutionQueueData, CellReference } from "@runtimed/schema";
 import {
   events,
+  cellReferences$,
   createCellBetweenAndCommit,
   tables,
 } from "@runtimed/schema";
-import { createAutomationStore, type Store } from "./livestore-helper.ts";
+import { type Store } from "./livestore-helper.ts";
 
 /**
  * Determine the appropriate notebook URL based on environment
@@ -240,36 +241,6 @@ class NotebookAutomation {
   }
 
   /**
-   * Connect to LiveStore as a client for the notebook
-   */
-  private async connectToLiveStore(): Promise<void> {
-    try {
-      // Create the store using the helper function
-      this.store = await createAutomationStore(this.notebookId);
-
-      // Announce presence for automation client
-      console.log("📍 Announcing automation client presence...");
-      try {
-        this.store.commit(
-          events.presenceSet({
-            userId: this.clientId,
-            cellId: undefined, // Automation client doesn't focus on specific cells
-          }),
-        );
-        console.log("✅ Automation client presence announced");
-      } catch (error) {
-        console.error("❌ Failed to announce automation presence:", error);
-      }
-    } catch (error) {
-      console.error(
-        "❌ Failed to connect to LiveStore:",
-        error instanceof Error ? error.message : String(error),
-      );
-      throw error;
-    }
-  }
-
-  /**
    * Prefill complete notebook structure immediately
    */
   private async prefillNotebookStructure(
@@ -279,10 +250,9 @@ class NotebookAutomation {
       console.log("🏗️  Prefilling notebook structure...");
 
       // Add all cells to the notebook with fractional indexing
-      // let previousIndex: CellReference | null = null;
-      let allCells: CellReference[] = this.getAllcells(store);
+      let allCells = store.query(cellReferences$);
       for (const cell of document.cells) {
-        const newcell: string = createCellBetweenAndCommit(
+        const _newcell: string = createCellBetweenAndCommit(
           store,
           {
             id: cell.id,
@@ -294,13 +264,6 @@ class NotebookAutomation {
           allCells,
         );
 
-        const newcellRef: CellReference = {
-          id: cell.id,
-          fractionalIndex: newcell,
-          cellType: (cell.celltype || "code") as CellType,
-        };
-        console.log(`newcellRef: id=${newcellRef.id} fractionalIndex=${newcellRef.fractionalIndex} cellType=${newcellRef.cellType}`);
-
         // Set the cell source
         store.commit(events.cellSourceChanged({
           id: cell.id,
@@ -308,18 +271,26 @@ class NotebookAutomation {
           modifiedBy: this.clientId,
         }));
 
-        // previousIndex = newcellRef;
-
-        allCells = this.getAllcells(store);
-        console.log(`all cells: ${JSON.stringify(allCells)}`)
+        allCells = store.query(cellReferences$);
       }
 
       console.log(
         `✅ Prefilled notebook structure with ${document.cells.length} cells`,
       );
 
-      // Brief delay to ensure cells are fully propagated through LiveStore
-      await this.delay(500);
+      // Verify cells are in LiveStore with the same query as frontend
+      const verifyQuery = store.query(
+        tables.cells
+          .select("id", "fractionalIndex", "cellType")
+          .orderBy("fractionalIndex", "asc")
+      );
+      console.log(`🔍 Frontend query result: ${verifyQuery.length} cells found`);
+      verifyQuery.forEach(cell => {
+        console.log(`   - Cell ${cell.id}: fractionalIndex=${cell.fractionalIndex}, type=${cell.cellType}`);
+      });
+
+      // Extended delay to ensure cells sync to server before connection closes
+      await this.delay(2000);
     } catch (error) {
       console.error(
         "❌ Failed to prefill notebook structure:",
