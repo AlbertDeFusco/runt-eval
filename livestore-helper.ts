@@ -40,6 +40,7 @@ export async function createLiveStore(config: LiveStoreConfig) {
   console.log(`🔗 Sync URL: ${syncUrl}`);
   console.log(`📓 Notebook: ${notebookId}`);
   console.log(`👤 Client: ${clientId}`);
+  console.log(`🔐 Auth: Using ${token.startsWith('ey') ? 'JWT token' : 'API key'}`);
 
   // Create adapter with sync backend
   const adapter = makeAdapter({
@@ -50,40 +51,44 @@ export async function createLiveStore(config: LiveStoreConfig) {
     },
   });
 
-  // Create the store
+  // Create the store with proper user sync payload
+  // Note: runt-eval is an automation client, not a runtime agent,
+  // so it should use UserSyncPayload (no runtime field or runtime: false)
   const store = await createStorePromise({
     schema,
     adapter,
     storeId: notebookId,
     syncPayload: {
       authToken: token,
-      runtime: true,
-      clientId,
+      // runtime: false is optional for UserSyncPayload
     },
   });
 
-  console.log("✅ LiveStore created successfully");
+  console.log("✅ LiveStore created successfully with UserSyncPayload");
 
   return { store, adapter };
 }
 
 /**
  * Create a LiveStore instance specifically for automation clients
+ * Uses UserSyncPayload for proper authentication with backend
  */
 export async function createAutomationStore(notebookId: string) {
   const { store } = await createLiveStore({
     notebookId,
-    // clientId: "automation-client",
+    clientId: "automation-client",
   });
   return store;
 }
 
 /**
  * Create a LiveStore instance specifically for runtime agents
+ * NOTE: This also uses UserSyncPayload - for true runtime agents,
+ * use proper RuntimeSyncPayload with runtimeId/sessionId/userId
  */
 export async function createRuntimeStore(notebookId: string) {
   return await createLiveStore({
     notebookId,
-    // clientId: userId,
+    clientId: "runtime-client",
   });
 }
